@@ -95,12 +95,16 @@ def extract_and_cache_features(
                     arr = np.asarray(data, dtype=np.float32)
                     if limit is not None:
                         arr = arr[:limit]
-                    # Reduce from 1611 to audio_dim (128) via SVD or pooling
+                    # Reduce from 1611 to audio_dim (128) via SVD and pad if sample count < audio_dim
                     if arr.shape[1] > audio_dim:
-                        audio_svd = TruncatedSVD(n_components=audio_dim, random_state=42)
+                        n_audio_comp = min(audio_dim, arr.shape[0], arr.shape[1] - 1)
+                        audio_svd = TruncatedSVD(n_components=n_audio_comp, random_state=config["train"]["seed"])
                         train_audio_embeddings = audio_svd.fit_transform(arr)
                     else:
                         train_audio_embeddings = arr
+                    if train_audio_embeddings.shape[1] < audio_dim:
+                        pad_w = audio_dim - train_audio_embeddings.shape[1]
+                        train_audio_embeddings = np.pad(train_audio_embeddings, ((0, 0), (0, pad_w)))
                     logger.info(f"Processed train audio embeddings shape: {train_audio_embeddings.shape}")
         except Exception as e:
             logger.warning(f"Failed to read audi_embeddings.pkl from archive: {e}")
@@ -192,10 +196,11 @@ def extract_and_cache_features(
         },
     }
 
-    report_path = metrics_dir / "feature_extraction_report.json"
-    with report_path.open("w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
-    logger.info(f"Saved feature extraction report to {report_path}")
+    if limit is None:
+        report_path = metrics_dir / "feature_extraction_report.json"
+        with report_path.open("w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+        logger.info(f"Saved feature extraction report to {report_path}")
 
     return {"train": train_data, "dev": dev_data, "test": test_data, "report": report}
 
