@@ -101,43 +101,50 @@ def run_audit(config_path: str = "configs/default.yaml") -> Dict[str, Any]:
         logger.info(f"Saved distribution plot to {plot_path}")
 
     # Audit video/audio files
+    train_mp4s = list((raw_dir / "train").glob("*.mp4")) if (raw_dir / "train").exists() else []
+    dev_mp4s = list((raw_dir / "dev").glob("*.mp4")) if (raw_dir / "dev").exists() else []
+    test_mp4s = list((raw_dir / "test").glob("*.mp4")) if (raw_dir / "test").exists() else []
+
+    raw_tar_path = Path(config["data"].get("raw_tar", "MELD.Raw.tar.gz"))
     video_audit = {
-        "raw_tar_present": Path("MELD.Raw.tar").exists() or (raw_dir / "MELD.Raw.tar").exists(),
-        "video_folders_present": {
-            "train": (raw_dir / "train_splits").exists() or (raw_dir / "train").exists(),
-            "dev": (raw_dir / "dev_splits").exists() or (raw_dir / "dev").exists(),
-            "test": (raw_dir / "test_splits").exists() or (raw_dir / "output_repeated_splits_test").exists(),
+        "raw_tar_present": raw_tar_path.exists() or (raw_dir / "MELD.Raw.tar").exists(),
+        "mp4_counts": {
+            "train": len(train_mp4s),
+            "dev": len(dev_mp4s),
+            "test": len(test_mp4s),
+        },
+        "zero_byte_mp4s": {
+            "train": sum(1 for p in train_mp4s if p.stat().st_size == 0),
+            "dev": sum(1 for p in dev_mp4s if p.stat().st_size == 0),
+            "test": sum(1 for p in test_mp4s if p.stat().st_size == 0),
         },
         "archive_zip_present": Path("archive.zip").exists(),
     }
 
-    # Inspect archive.zip contents if present
-    archive_contents = []
-    if Path("archive.zip").exists():
-        import zipfile
-        with zipfile.ZipFile("archive.zip", "r") as z:
-            archive_contents = [
-                {"file": info.filename, "size_mb": round(info.file_size / (1024 * 1024), 2)}
-                for info in z.infolist()
-            ]
+    use_video = bool(config["model"].get("use_video", False))
+    modalities_cfg = config["model"].get("modalities", "T+A")
 
     audit_data["modalities"] = {
+        "active_modalities": modalities_cfg,
         "text": {
-            "status": "Available",
-            "coverage": "100% across train, dev, and test splits",
+            "status": "Available (100% across train, dev, test) — BERT [CLS] 768-d",
             "source": "Official MELD train/dev/test CSV transcripts",
         },
         "audio": {
-            "status": "Pre-extracted embeddings available for train (1611-d in archive.zip); synthetic/masking for missing raw wavs",
-            "archive_embedding_dim": 1611,
-            "raw_video_available": video_audit["raw_tar_present"],
+            "status": (
+                f"Available from MELD.Raw.tar.gz (.mp4 -> 16kHz .wav -> 80-d MFCC + 88-d eGeMAPS = {config['model']['audio_dim']}-d)"
+                if (len(train_mp4s) > 0 and len(dev_mp4s) > 0 and len(test_mp4s) > 0)
+                else "Partial / missing raw MP4 clips"
+            ),
+            "audio_dim": config["model"]["audio_dim"],
+            "raw_media_available": video_audit["raw_tar_present"],
         },
         "video": {
-            "status": "Raw video clips not provided in archive.zip; using modality masking (missing_video=True) with fallback frame embeddings",
-            "raw_video_available": video_audit["raw_tar_present"],
+            "status": "Skipped per configuration (use_video=false; using missing_video=True mask)",
+            "raw_media_available": video_audit["raw_tar_present"],
+            "used_in_training": use_video,
         },
-        "video_audit": video_audit,
-        "archive_contents": archive_contents,
+        "media_audit": video_audit,
     }
 
     # Save JSON audit
@@ -204,9 +211,11 @@ def _generate_markdown_report(audit: Dict[str, Any], output_path: Path) -> None:
         "",
         "## 4. Modality Audit and Availability",
         "",
-        "- **Text Modality**: 100% available and verified across official train, dev, and test splits (raw transcripts, speaker names, utterance ordering).",
-        "- **Audio Modality**: Train split contains pre-extracted 1611-dimensional audio features in `archive.zip` (`audi_embeddings.pkl`). Raw audio `.wav` files are not distributed with `archive.zip`. Missing audio will trigger `missing_audio=True` mask flags.",
-        "- **Video Modality**: Raw video MP4 files (`MELD.Raw.tar`) are not present in the workspace archive. Video inputs will be processed through deterministic placeholder embeddings with `missing_video=True` mask flags as specified in task requirements.",
+        f"- **Active Pipeline Modalities**: `{audit['modalities'].get('active_modalities', 'T+A')}`",
+        f"- **Text Modality**: {audit['modalities']['text']['status']}",
+        f"- **Audio Modality**: {audit['modalities']['audio']['status']}",
+        f"- **Video Modality**: {audit['modalities']['video']['status']}",
+        f"- **Extracted MP4 Counts**: Train={audit['modalities']['media_audit']['mp4_counts']['train']}, Dev={audit['modalities']['media_audit']['mp4_counts']['dev']}, Test={audit['modalities']['media_audit']['mp4_counts']['test']}",
         "",
         "![Emotion Distribution](../outputs/figures/emotion_distribution.png)",
     ])

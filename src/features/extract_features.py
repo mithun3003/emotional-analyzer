@@ -1,22 +1,29 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
-import pickle
-import zipfile
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.decomposition import TruncatedSVD
-from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.preprocessing import StandardScaler
 
+from src.features.audio_features import extract_split_audio_features
+from src.features.text_features import extract_text_embeddings
 from src.utils import get_logger, load_config, set_seed
 
 logger = get_logger("extract_features")
+
+
+def _build_split_keys_and_filenames(df: pd.DataFrame) -> List[Tuple[Tuple[int, int], str]]:
+    items: List[Tuple[Tuple[int, int], str]] = []
+    for idx, row in df.iterrows():
+        dia_id = int(row.get("Dialogue_ID", 0))
+        utt_id = int(row.get("Utterance_ID", idx))
+        items.append(((dia_id, utt_id), f"dia{dia_id}_utt{utt_id}.mp4"))
+    return items
 
 
 def extract_and_cache_features(
@@ -27,14 +34,24 @@ def extract_and_cache_features(
     config = load_config(config_path)
     set_seed(config["train"]["seed"])
 
+    raw_dir = Path(config["data"]["raw_dir"])
+    interim_dir = Path(config["data"]["interim_dir"])
     features_dir = Path(config["data"]["features_dir"])
     metrics_dir = Path(config["outputs"]["metrics_dir"])
-    features_dir.mkdir(parents=True, exist_ok=True)
-    metrics_dir.mkdir(parents=True, exist_ok=True)
 
-    train_cache = features_dir / f"train_features{'_limit' + str(limit) if limit else ''}.pt"
-    dev_cache = features_dir / f"dev_features{'_limit' + str(limit) if limit else ''}.pt"
-    test_cache = features_dir / f"test_features{'_limit' + str(limit) if limit else ''}.pt"
+    for d in [interim_dir, features_dir, metrics_dir]:
+        d.mkdir(parents=True, exist_ok=True)
+
+    target_text_dim = int(config["model"]["text_dim"])
+    audio_dim = int(config["model"]["audio_dim"])
+    video_dim = int(config["model"]["video_dim"])
+    max_text_len = int(config["data"].get("max_text_len", 50))
+    sample_rate = int(config["data"].get("sample_rate", 16000))
+
+    suffix = f"_limit{limit}" if limit else ""
+    train_cache = features_dir / f"train_features{suffix}.pt"
+    dev_cache = features_dir / f"dev_features{suffix}.pt"
+    test_cache = features_dir / f"test_features{suffix}.pt"
 
     if (
         not force_recompute
@@ -42,19 +59,25 @@ def extract_and_cache_features(
         and dev_cache.exists()
         and test_cache.exists()
     ):
-        logger.info("Found cached features for train, dev, and test. Loading cache...")
+        logger.info("Found cached features for train, dev, and test. Checking compatibility...")
         train_data = torch.load(train_cache, weights_only=False)
         dev_data = torch.load(dev_cache, weights_only=False)
         test_data = torch.load(test_cache, weights_only=False)
-        logger.info(f"Loaded: train={len(train_data)}, dev={len(dev_data)}, test={len(test_data)}")
-        return {"train": train_data, "dev": dev_data, "test": test_data}
+        sample_item = next(iter(train_data.values()))
+        if (
+            sample_item["text"].shape[0] == target_text_dim
+            and sample_item["audio"].shape[0] == audio_dim
+            and sample_item["video"].shape[0] == video_dim
+        ):
+            logger.info(f"Loaded: train={len(train_data)}, dev={len(dev_data)}, test={len(test_data)}")
+            return {"train": train_data, "dev": dev_data, "test": test_data}
+        logger.warning("Cached feature dimensions differ from config; recomputing features...")
 
-    logger.info("Extracting features from MELD CSVs...")
-    df_train = pd.read_csv(config["data"]["train_csv"])
-    df_dev = pd.read_csv(config["data"]["dev_csv"])
-    df_test = pd.read_csv(config["data"]["test_csv"])
+    logger.info("Reading MELD CSV splits...")
+    df_train = pd.read_csv(config["data"]["train_csv"]).reset_index(drop=True)
+    df_dev = pd.read_csv(config["data"]["dev_csv"]).reset_index(drop=True)
+    df_test = pd.read_csv(config["data"]["test_csv"]).reset_index(drop=True)
 
-    # Clean columns
     for df in [df_train, df_dev, df_test]:
         df.columns = [c.strip() for c in df.columns]
 
@@ -64,83 +87,85 @@ def extract_and_cache_features(
         df_dev = df_dev.head(limit).copy()
         df_test = df_test.head(limit).copy()
 
-    # 1. Text Feature Extraction (768-d text representation)
-    logger.info("Building 768-d text semantic features using TF-IDF + TruncatedSVD...")
-    vec = TfidfVectorizer(max_features=5000, ngram_range=(1, 2), stop_words="english")
-    X_train_sparse = vec.fit_transform(df_train["Utterance"].fillna(""))
-    n_components = min(config["model"]["text_dim"], X_train_sparse.shape[1] - 1, len(df_train) - 1)
-    svd = TruncatedSVD(n_components=n_components, random_state=config["train"]["seed"])
-    text_feat_train = svd.fit_transform(X_train_sparse)
-    text_feat_dev = svd.transform(vec.transform(df_dev["Utterance"].fillna("")))
-    text_feat_test = svd.transform(vec.transform(df_test["Utterance"].fillna("")))
+    # 1. Text Features (BERT bert-base-uncased [CLS] 768-d, cached per split)
+    text_splits: Dict[str, torch.Tensor] = {}
+    for split_name, df_split in [("train", df_train), ("dev", df_dev), ("test", df_test)]:
+        t_cache = interim_dir / f"text_{split_name}{suffix}.pt"
+        if not force_recompute and t_cache.exists():
+            t_tensor = torch.load(t_cache, weights_only=False)
+            if t_tensor.shape == (len(df_split), target_text_dim):
+                logger.info(f"Loaded cached BERT text features for '{split_name}': {t_tensor.shape}")
+                text_splits[split_name] = t_tensor
+                continue
+        logger.info(f"Extracting BERT [CLS] text features for '{split_name}' ({len(df_split)} utterances)...")
+        t_tensor = extract_text_embeddings(
+            texts=df_split["Utterance"].fillna("").tolist(),
+            target_dim=target_text_dim,
+            seed=config["train"]["seed"],
+            max_length=max_text_len,
+            use_bert=True,
+        )
+        torch.save(t_tensor, t_cache)
+        text_splits[split_name] = t_tensor
 
-    # Pad if n_components < 768
-    target_dim = config["model"]["text_dim"]
-    if text_feat_train.shape[1] < target_dim:
-        pad_width = target_dim - text_feat_train.shape[1]
-        text_feat_train = np.pad(text_feat_train, ((0, 0), (0, pad_width)))
-        text_feat_dev = np.pad(text_feat_dev, ((0, 0), (0, pad_width)))
-        text_feat_test = np.pad(text_feat_test, ((0, 0), (0, pad_width)))
+    # 2. Audio Features (16 kHz mono WAV -> 80-d MFCC + 88-d eGeMAPS = 168-d)
+    raw_audio_maps: Dict[str, Dict[Tuple[int, int], Tuple[np.ndarray, bool]]] = {}
+    for split_name, df_split in [("train", df_train), ("dev", df_dev), ("test", df_test)]:
+        keys_names = _build_split_keys_and_filenames(df_split)
+        mp4_dir = raw_dir / split_name
+        wav_dir = interim_dir / "wav" / split_name
+        a_cache = interim_dir / f"audio_{split_name}{suffix}.pt"
+        raw_audio_maps[split_name] = extract_split_audio_features(
+            keys_and_names=keys_names,
+            mp4_dir=mp4_dir,
+            wav_dir=wav_dir,
+            cache_path=a_cache,
+            sample_rate=sample_rate,
+            audio_dim=audio_dim,
+            force_recompute=force_recompute,
+        )
 
-    # 2. Audio Feature Extraction (128-d)
-    audio_dim = config["model"]["audio_dim"]
-    archive_zip = Path(config["data"]["archive_zip"])
-    train_audio_embeddings = None
-    if archive_zip.exists():
-        logger.info("Loading pre-extracted audio embeddings from archive.zip for train split...")
-        try:
-            with zipfile.ZipFile(archive_zip, "r") as z:
-                if "audi_embeddings.pkl" in z.namelist():
-                    data = pickle.loads(z.read("audi_embeddings.pkl"))
-                    arr = np.asarray(data, dtype=np.float32)
-                    if limit is not None:
-                        arr = arr[:limit]
-                    # Reduce from 1611 to audio_dim (128) via SVD and pad if sample count < audio_dim
-                    if arr.shape[1] > audio_dim:
-                        n_audio_comp = min(audio_dim, arr.shape[0], arr.shape[1] - 1)
-                        audio_svd = TruncatedSVD(n_components=n_audio_comp, random_state=config["train"]["seed"])
-                        train_audio_embeddings = audio_svd.fit_transform(arr)
-                    else:
-                        train_audio_embeddings = arr
-                    if train_audio_embeddings.shape[1] < audio_dim:
-                        pad_w = audio_dim - train_audio_embeddings.shape[1]
-                        train_audio_embeddings = np.pad(train_audio_embeddings, ((0, 0), (0, pad_w)))
-                    logger.info(f"Processed train audio embeddings shape: {train_audio_embeddings.shape}")
-        except Exception as e:
-            logger.warning(f"Failed to read audi_embeddings.pkl from archive: {e}")
+    # Fit StandardScaler strictly on non-missing TRAIN audio features (no dev/test leakage)
+    train_keys = _build_split_keys_and_filenames(df_train)
+    train_valid_vecs = [
+        raw_audio_maps["train"][k][0]
+        for k, _ in train_keys
+        if not raw_audio_maps["train"][k][1]
+    ]
+    scaler: StandardScaler | None = None
+    if len(train_valid_vecs) > 1:
+        scaler = StandardScaler()
+        scaler.fit(np.stack(train_valid_vecs))
+        logger.info(f"Fitted audio StandardScaler on {len(train_valid_vecs)} non-missing train utterances.")
 
-    # Build emotion mapping
     emotions = config["model"]["emotions"]
     emotion_to_idx = {emo.lower(): idx for idx, emo in enumerate(emotions)}
 
     def build_split_dict(
+        split_name: str,
         df: pd.DataFrame,
-        text_feats: np.ndarray,
-        audio_feats: np.ndarray | None,
-        is_train: bool,
+        text_feats: torch.Tensor,
+        audio_map: Dict[Tuple[int, int], Tuple[np.ndarray, bool]],
     ) -> Dict[Tuple[int, int], Dict[str, Any]]:
-        split_dict = {}
+        split_dict: Dict[Tuple[int, int], Dict[str, Any]] = {}
         for idx, row in df.iterrows():
             dia_id = int(row.get("Dialogue_ID", 0))
             utt_id = int(row.get("Utterance_ID", idx))
             key = (dia_id, utt_id)
 
-            t_vec = torch.tensor(text_feats[idx], dtype=torch.float32)
+            t_vec = text_feats[idx].clone()
 
-            if audio_feats is not None and idx < len(audio_feats):
-                a_vec = torch.tensor(audio_feats[idx], dtype=torch.float32)
-                missing_audio = False
-            else:
-                a_vec = torch.zeros(audio_dim, dtype=torch.float32)
-                missing_audio = True
+            a_np, missing_audio = audio_map[key]
+            if not missing_audio and scaler is not None:
+                a_np = scaler.transform(a_np.reshape(1, -1)).reshape(-1).astype(np.float32)
+            a_vec = torch.tensor(a_np, dtype=torch.float32)
 
-            # Video is missing in raw archive -> placeholder zero vector + mask flag
-            video_dim = config["model"]["video_dim"]
+            # Video skipped per configuration (use_video=false) -> zero placeholder + mask
             v_vec = torch.zeros(video_dim, dtype=torch.float32)
             missing_video = True
 
             emo_str = str(row.get("Emotion", "neutral")).strip().lower()
-            emo_idx = emotion_to_idx.get(emo_str, 4) # default neutral
+            emo_idx = emotion_to_idx.get(emo_str, 4)
 
             split_dict[key] = {
                 "dialogue_id": dia_id,
@@ -158,41 +183,43 @@ def extract_and_cache_features(
             }
         return split_dict
 
-    train_data = build_split_dict(df_train, text_feat_train, train_audio_embeddings, is_train=True)
-    dev_data = build_split_dict(df_dev, text_feat_dev, None, is_train=False)
-    test_data = build_split_dict(df_test, text_feat_test, None, is_train=False)
+    train_data = build_split_dict("train", df_train, text_splits["train"], raw_audio_maps["train"])
+    dev_data = build_split_dict("dev", df_dev, text_splits["dev"], raw_audio_maps["dev"])
+    test_data = build_split_dict("test", df_test, text_splits["test"], raw_audio_maps["test"])
 
-    # Save to disk
-    logger.info(f"Saving features to {features_dir}...")
+    logger.info(f"Saving cached features to {features_dir}...")
     torch.save(train_data, train_cache)
     torch.save(dev_data, dev_cache)
     torch.save(test_data, test_cache)
 
-    # Generate feature extraction report
     report = {
+        "modalities": config["model"].get("modalities", "T+A"),
+        "text_encoder": "bert-base-uncased [CLS]",
+        "audio_encoder": "40-d MFCC (mean+std) + 88-d eGeMAPS (StandardScaler on train)",
+        "video_status": "skipped (missing_video=True)",
         "train": {
             "total_utterances": len(train_data),
             "missing_audio_count": sum(1 for v in train_data.values() if v["missing_audio"]),
             "missing_video_count": sum(1 for v in train_data.values() if v["missing_video"]),
-            "text_dim": target_dim,
+            "text_dim": target_text_dim,
             "audio_dim": audio_dim,
-            "video_dim": config["model"]["video_dim"],
+            "video_dim": video_dim,
         },
         "dev": {
             "total_utterances": len(dev_data),
             "missing_audio_count": sum(1 for v in dev_data.values() if v["missing_audio"]),
             "missing_video_count": sum(1 for v in dev_data.values() if v["missing_video"]),
-            "text_dim": target_dim,
+            "text_dim": target_text_dim,
             "audio_dim": audio_dim,
-            "video_dim": config["model"]["video_dim"],
+            "video_dim": video_dim,
         },
         "test": {
             "total_utterances": len(test_data),
             "missing_audio_count": sum(1 for v in test_data.values() if v["missing_audio"]),
             "missing_video_count": sum(1 for v in test_data.values() if v["missing_video"]),
-            "text_dim": target_dim,
+            "text_dim": target_text_dim,
             "audio_dim": audio_dim,
-            "video_dim": config["model"]["video_dim"],
+            "video_dim": video_dim,
         },
     }
 

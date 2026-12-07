@@ -95,6 +95,8 @@ def train_single_run(
         d.mkdir(parents=True, exist_ok=True)
 
     data_splits = extract_and_cache_features(config_path=config_path, limit=limit)
+    # Re-apply run seed after feature loading since extract_and_cache_features calls set_seed(config_file_seed)
+    set_seed(seed)
 
     train_ds = MELDDialogueDataset(data_splits["train"], past_window=past_window, future_window=future_window)
     dev_ds = MELDDialogueDataset(data_splits["dev"], past_window=past_window, future_window=future_window)
@@ -338,17 +340,20 @@ def run_proposed_and_ablations(
     figures_dir.mkdir(parents=True, exist_ok=True)
 
     ckpt_path = checkpoints_dir / "best_model.pt"
+    target_modalities = config["model"].get("modalities", "T+A")
+    default_past_w = int(config["model"].get("past_window", 4))
+    default_future_w = int(config["model"].get("future_window", 1))
 
     if limit is not None:
         logger.info(f"Running subset smoke test with --limit {limit} (existing artifacts will not be overwritten).")
         _, full_res, _ = train_single_run(
             config=config,
             config_path=config_path,
-            modalities="T+A+V",
+            modalities=target_modalities,
             use_te_attention=True,
             use_dialogue_graph=True,
-            past_window=config["model"]["past_window"],
-            future_window=config["model"]["future_window"],
+            past_window=default_past_w,
+            future_window=default_future_w,
             save_checkpoint_name=None,
             epochs=2,
             patience=2,
@@ -357,10 +362,26 @@ def run_proposed_and_ablations(
         logger.info(f"Subset smoke run completed: {full_res}")
         return
 
-    # 1. Proposed Full Model: train or reload if already completed
+    ckpt_compatible = False
     if ckpt_path.exists() and not retrain:
-        logger.info(f"Existing best checkpoint found at {ckpt_path}. Evaluating for baseline/ablation anchor...")
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        ckpt_audio_dim = ckpt.get("config", {}).get("model", {}).get("audio_dim")
+        ckpt_text_dim = ckpt.get("config", {}).get("model", {}).get("text_dim")
+        if (
+            ckpt.get("modalities") == target_modalities
+            and ckpt_audio_dim == config["model"]["audio_dim"]
+            and ckpt_text_dim == config["model"]["text_dim"]
+        ):
+            ckpt_compatible = True
+        else:
+            logger.info(
+                f"Existing checkpoint ({ckpt.get('modalities')}, audio_dim={ckpt_audio_dim}) differs from "
+                f"current config ({target_modalities}, audio_dim={config['model']['audio_dim']}); retraining."
+            )
+
+    # 1. Proposed Full Model: train or reload if already completed & compatible
+    if ckpt_compatible:
+        logger.info(f"Existing compatible checkpoint found at {ckpt_path}. Evaluating for baseline/ablation anchor...")
         device = get_device(config["train"].get("device", "auto"))
         model = MultimodalEmotionModel(
             text_dim=config["model"]["text_dim"],
@@ -372,13 +393,13 @@ def run_proposed_and_ablations(
             dropout=config["model"]["dropout"],
             use_te_attention=ckpt.get("use_te_attention", True),
             use_dialogue_graph=ckpt.get("use_dialogue_graph", True),
-            modalities=ckpt.get("modalities", "T+A+V"),
+            modalities=ckpt.get("modalities", target_modalities),
         ).to(device)
         model.load_state_dict(ckpt["model_state"])
 
         data_splits = extract_and_cache_features(config_path=config_path)
-        dev_ds = MELDDialogueDataset(data_splits["dev"], past_window=4, future_window=1)
-        test_ds = MELDDialogueDataset(data_splits["test"], past_window=4, future_window=1)
+        dev_ds = MELDDialogueDataset(data_splits["dev"], past_window=default_past_w, future_window=default_future_w)
+        test_ds = MELDDialogueDataset(data_splits["test"], past_window=default_past_w, future_window=default_future_w)
         dev_loader = DataLoader(dev_ds, batch_size=config["train"]["batch_size"], shuffle=False, collate_fn=collate_dialogues)
         test_loader = DataLoader(test_ds, batch_size=config["train"]["batch_size"], shuffle=False, collate_fn=collate_dialogues)
 
@@ -386,11 +407,11 @@ def run_proposed_and_ablations(
         test_m, _, _ = evaluate_model(model, test_loader, device)
 
         full_res = {
-            "ablation_name": "Proposed (Full: T+A+V + TE + GED)",
-            "modalities": "T+A+V",
+            "ablation_name": f"Proposed (Full: {target_modalities} + TE + GED)",
+            "modalities": target_modalities,
             "use_te_attention": True,
             "use_dialogue_graph": True,
-            "past_window": 4,
+            "past_window": default_past_w,
             "dev_acc": dev_m["acc"],
             "dev_weighted_f1": dev_m["weighted_f1"],
             "dev_macro_f1": dev_m["macro_f1"],
@@ -401,18 +422,18 @@ def run_proposed_and_ablations(
             "test_recall": test_m["recall"],
         }
     else:
-        logger.info(">>> Training Proposed Full Model (T+A+V with TE and Graph Context)...")
+        logger.info(f">>> Training Proposed Full Model ({target_modalities} with TE and Graph Context)...")
         _, full_res, history = train_single_run(
             config=config,
             config_path=config_path,
-            modalities="T+A+V",
+            modalities=target_modalities,
             use_te_attention=True,
             use_dialogue_graph=True,
-            past_window=config["model"]["past_window"],
-            future_window=config["model"]["future_window"],
+            past_window=default_past_w,
+            future_window=default_future_w,
             save_checkpoint_name="best_model.pt",
         )
-        full_res["ablation_name"] = "Proposed (Full: T+A+V + TE + GED)"
+        full_res["ablation_name"] = f"Proposed (Full: {target_modalities} + TE + GED)"
         plot_training_curves(history, figures_dir / "training_curves.png")
         pd.DataFrame(history).to_csv(metrics_dir / "training_history.csv", index=False)
 
@@ -426,16 +447,17 @@ def run_proposed_and_ablations(
     logger.info(">>> Running Ablation Experiments Suite...")
     ablation_experiments = [
         # Modality ablations
-        {"name": "Modality: T only", "modalities": "T", "te": True, "ged": True, "w": 4},
-        {"name": "Modality: T+A", "modalities": "T+A", "te": True, "ged": True, "w": 4},
+        {"name": "Modality: T only", "modalities": "T", "te": True, "ged": True, "w": default_past_w},
         # Architectural ablations
-        {"name": "Architecture: Without Graph (no GED)", "modalities": "T+A+V", "te": True, "ged": False, "w": 4},
-        {"name": "Architecture: Without TE Attention (no TE)", "modalities": "T+A+V", "te": False, "ged": True, "w": 4},
+        {"name": "Architecture: Without Graph (no GED)", "modalities": target_modalities, "te": True, "ged": False, "w": default_past_w},
+        {"name": "Architecture: Without TE Attention (no TE)", "modalities": target_modalities, "te": False, "ged": True, "w": default_past_w},
         # Context window ablations
-        {"name": "Context Window: w=0", "modalities": "T+A+V", "te": True, "ged": True, "w": 0},
-        {"name": "Context Window: w=2", "modalities": "T+A+V", "te": True, "ged": True, "w": 2},
-        {"name": "Context Window: w=6", "modalities": "T+A+V", "te": True, "ged": True, "w": 6},
+        {"name": "Context Window: w=0", "modalities": target_modalities, "te": True, "ged": True, "w": 0},
+        {"name": "Context Window: w=2", "modalities": target_modalities, "te": True, "ged": True, "w": 2},
+        {"name": "Context Window: w=6", "modalities": target_modalities, "te": True, "ged": True, "w": 6},
     ]
+    if target_modalities == "T+A+V":
+        ablation_experiments.insert(1, {"name": "Modality: T+A", "modalities": "T+A", "te": True, "ged": True, "w": default_past_w})
 
     all_ablation_results = [full_res]
 

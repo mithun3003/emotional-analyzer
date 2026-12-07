@@ -29,8 +29,10 @@
 
 ## 4. Modality Audit and Availability
 
-- **Text Modality**: 100% available and verified across official train, dev, and test splits (raw transcripts, speaker names, utterance ordering).
-- **Audio Modality**: Train split contains pre-extracted 1611-dimensional audio features in `archive.zip` (`audi_embeddings.pkl`). Raw audio `.wav` files are not distributed with `archive.zip`. Missing audio will trigger `missing_audio=True` mask flags.
-- **Video Modality**: Raw video MP4 files (`MELD.Raw.tar`) are not present in the workspace archive. Video inputs will be processed through deterministic placeholder embeddings with `missing_video=True` mask flags as specified in task requirements.
+- **Active Pipeline Modalities**: `T+A`
+- **Text Modality**: Available (100% across train, dev, test) — BERT [CLS] 768-d
+- **Audio Modality**: Available from MELD.Raw.tar.gz (.mp4 -> 16kHz .wav -> 80-d MFCC + 88-d eGeMAPS = 168-d)
+- **Video Modality**: Skipped per configuration (use_video=false; using missing_video=True mask)
+- **Extracted MP4 Counts**: Train=9989, Dev=1112, Test=2747
 
 ![Emotion Distribution](../outputs/figures/emotion_distribution.png)

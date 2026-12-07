@@ -129,14 +129,15 @@ def train_eval_mlp_baseline(
     }
 
 
-def run_all_baselines(config_path: str = "configs/default.yaml") -> pd.DataFrame:
+def run_all_baselines(config_path: str = "configs/default.yaml", limit: int | None = None) -> pd.DataFrame:
     config = load_config(config_path)
     set_seed(config["train"]["seed"])
     device = get_device(config["train"].get("device", "auto"))
     metrics_dir = Path(config["outputs"]["metrics_dir"])
     metrics_dir.mkdir(parents=True, exist_ok=True)
+    use_video = bool(config["model"].get("use_video", False))
 
-    data_splits = extract_and_cache_features(config_path=config_path)
+    data_splits = extract_and_cache_features(config_path=config_path, limit=limit)
     X_tr_t, X_tr_a, X_tr_v, y_tr = extract_flat_arrays(data_splits["train"])
     X_dev_t, X_dev_a, X_dev_v, y_dev = extract_flat_arrays(data_splits["dev"])
     X_te_t, X_te_a, X_te_v, y_te = extract_flat_arrays(data_splits["test"])
@@ -183,14 +184,15 @@ def run_all_baselines(config_path: str = "configs/default.yaml") -> pd.DataFrame
     res_a.update({"modalities": "A", "context": "No"})
     results.append(res_a)
 
-    # 4. Video-only (V)
-    logger.info("Evaluating Baseline 4: Video-only (V)...")
-    res_v = train_eval_mlp_baseline(
-        X_tr_v, y_tr, X_dev_v, y_dev, X_te_v, y_te,
-        model_name="Video-only", class_weights=class_weights, device=device
-    )
-    res_v.update({"modalities": "V", "context": "No"})
-    results.append(res_v)
+    # 4. Video-only (V) - only when video is enabled
+    if use_video:
+        logger.info("Evaluating Baseline 4: Video-only (V)...")
+        res_v = train_eval_mlp_baseline(
+            X_tr_v, y_tr, X_dev_v, y_dev, X_te_v, y_te,
+            model_name="Video-only", class_weights=class_weights, device=device
+        )
+        res_v.update({"modalities": "V", "context": "No"})
+        results.append(res_v)
 
     # 5. Concat (T+A)
     logger.info("Evaluating Baseline 5: Concat (T+A)...")
@@ -204,22 +206,24 @@ def run_all_baselines(config_path: str = "configs/default.yaml") -> pd.DataFrame
     res_ta.update({"modalities": "T+A", "context": "No"})
     results.append(res_ta)
 
-    # 6. Concat (T+A+V)
-    logger.info("Evaluating Baseline 6: Concat (T+A+V)...")
-    X_tr_tav = np.hstack([X_tr_t, X_tr_a, X_tr_v])
-    X_dev_tav = np.hstack([X_dev_t, X_dev_a, X_dev_v])
-    X_te_tav = np.hstack([X_te_t, X_te_a, X_te_v])
-    res_tav = train_eval_mlp_baseline(
-        X_tr_tav, y_tr, X_dev_tav, y_dev, X_te_tav, y_te,
-        model_name="Concat (T+A+V)", class_weights=class_weights, device=device
-    )
-    res_tav.update({"modalities": "T+A+V", "context": "No"})
-    results.append(res_tav)
+    # 6. Concat (T+A+V) - only when video is enabled
+    if use_video:
+        logger.info("Evaluating Baseline 6: Concat (T+A+V)...")
+        X_tr_tav = np.hstack([X_tr_t, X_tr_a, X_tr_v])
+        X_dev_tav = np.hstack([X_dev_t, X_dev_a, X_dev_v])
+        X_te_tav = np.hstack([X_te_t, X_te_a, X_te_v])
+        res_tav = train_eval_mlp_baseline(
+            X_tr_tav, y_tr, X_dev_tav, y_dev, X_te_tav, y_te,
+            model_name="Concat (T+A+V)", class_weights=class_weights, device=device
+        )
+        res_tav.update({"modalities": "T+A+V", "context": "No"})
+        results.append(res_tav)
 
     df_results = pd.DataFrame(results)
-    out_csv = metrics_dir / "baselines.csv"
-    df_results.to_csv(out_csv, index=False)
-    logger.info(f"Baseline results saved to {out_csv}:")
+    if limit is None:
+        out_csv = metrics_dir / "baselines.csv"
+        df_results.to_csv(out_csv, index=False)
+        logger.info(f"Baseline results saved to {out_csv}:")
     logger.info("\n" + df_results.to_string(index=False))
 
     return df_results
@@ -228,5 +232,6 @@ def run_all_baselines(config_path: str = "configs/default.yaml") -> pd.DataFrame
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/default.yaml")
+    parser.add_argument("--limit", type=int, default=None)
     args = parser.parse_args()
-    run_all_baselines(config_path=args.config)
+    run_all_baselines(config_path=args.config, limit=args.limit)

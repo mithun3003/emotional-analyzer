@@ -4,11 +4,15 @@ import numpy as np
 import pytest
 import torch
 
-from src.data.dataset import DialogueSample, MELDDialogueDataset
+from src.data.dataset import DialogueSample, MELDDialogueDataset, collate_dialogues
 from src.explain.explain import EmotionExplainer
 from src.models.classifier import MultimodalEmotionModel
 from src.models.fusion import TextEnhancedAttention
 from src.models.graph_context import DialogueGraphContext, RelationalGraphConvLayer
+from src.summary.report_generator import MANDATORY_DISCLAIMER, generate_therapy_summary_report
+from src.summary.timeline import analyze_dialogue_timeline
+from src.train import evaluate_model
+from torch.utils.data import DataLoader
 
 
 def _create_mock_dialogue() -> DialogueSample:
@@ -131,13 +135,14 @@ def test_multimodal_model_forward():
 
 def test_explanation_schema_and_sensitivity():
     model = MultimodalEmotionModel(
-        text_dim=768, audio_dim=128, video_dim=128, d_model=128, num_classes=7
+        text_dim=768, audio_dim=128, video_dim=128, d_model=128, num_classes=7, modalities="T+A"
     )
     config = {
         "model": {"emotions": ["anger", "disgust", "fear", "joy", "neutral", "sadness", "surprise"]},
         "project": {"disclaimer": "Test disclaimer"},
+        "train": {"device": "cpu"},
     }
-    explainer = EmotionExplainer(model=model, config=config)
+    explainer = EmotionExplainer(model=model, config=config, use_bert_occlusion=False)
 
     sample = _create_mock_dialogue()
     exp = explainer.explain_utterance(sample, 0)
@@ -146,6 +151,7 @@ def test_explanation_schema_and_sensitivity():
     assert "predicted_emotion" in exp
     assert "confidence" in exp
     assert "modality_attribution" in exp
+    assert "modality_ablation_deltas" in exp
     assert "token_attribution" in exp
     assert "context_influences" in exp
     assert "explanation_text" in exp
@@ -156,7 +162,63 @@ def test_explanation_schema_and_sensitivity():
     sample_perturbed.text_feats[0] = sample_perturbed.text_feats[0] + 5.0
     exp_perturbed = explainer.explain_utterance(sample_perturbed, 0)
 
-    # Confidence or logits should change
     assert (exp["confidence"] != exp_perturbed["confidence"]) or (
         exp["predicted_emotion"] != exp_perturbed["predicted_emotion"]
     )
+
+
+def test_graph_edge_counts_and_modality_modes():
+    sample_full = _create_mock_dialogue()
+    # 3 utterances with past_window=4, future_window=1 -> 2 + 3 + 3 = 8 directed edges (2->0 excluded by future_window=1)
+    assert sample_full.edge_index.shape == (2, 8)
+
+    sample_no_ctx = DialogueSample(
+        dialogue_id=1000, utterances=sample_full.utterances, past_window=0, future_window=0
+    )
+    # Only 3 self-loops when context window is 0
+    assert sample_no_ctx.edge_index.shape == (2, 3)
+
+    for mode in ["T", "T+A", "T+A+V"]:
+        m = MultimodalEmotionModel(
+            text_dim=768, audio_dim=128, video_dim=128, d_model=128, num_classes=7, modalities=mode
+        )
+        out = m(
+            sample_full.text_feats,
+            sample_full.audio_feats,
+            sample_full.video_feats,
+            sample_full.edge_index,
+            sample_full.edge_type,
+            sample_full.missing_audio,
+            sample_full.missing_video,
+        )
+        assert out["logits"].shape == (3, 7)
+        if mode == "T":
+            assert torch.allclose(out["modality_weights"][:, 1:], torch.zeros(3, 2), atol=1e-4)
+
+
+def test_metric_computation_timeline_and_report(tmp_path):
+    sample = _create_mock_dialogue()
+    loader = DataLoader([sample], batch_size=1, collate_fn=collate_dialogues)
+    model = MultimodalEmotionModel(
+        text_dim=768, audio_dim=128, video_dim=128, d_model=128, num_classes=7, modalities="T+A"
+    )
+    metrics, preds, targets = evaluate_model(model, loader, torch.device("cpu"))
+    assert {"acc", "weighted_f1", "macro_f1", "precision", "recall"}.issubset(metrics.keys())
+    assert 0.0 <= metrics["acc"] <= 1.0
+    assert len(preds) == 3 and len(targets) == 3
+
+    tl = analyze_dialogue_timeline(sample, ["neutral", "joy", "anger"], [0.8, 0.7, 0.9])
+    assert "Rachel" in tl["speaker_stats"]
+    assert len(tl["emotion_shifts"]) == 1 # Rachel shifted neutral -> anger
+
+    config = {
+        "model": {"emotions": ["anger", "disgust", "fear", "joy", "neutral", "sadness", "surprise"]},
+        "project": {"disclaimer": MANDATORY_DISCLAIMER},
+        "train": {"device": "cpu"},
+    }
+    explainer = EmotionExplainer(model=model, config=config, use_bert_occlusion=False)
+    report = generate_therapy_summary_report(sample, explainer, output_dir=tmp_path)
+    assert report["disclaimer"] == MANDATORY_DISCLAIMER
+    assert (tmp_path / f"dialogue_{sample.dialogue_id}_timeline.png").exists()
+    assert (tmp_path / f"dialogue_{sample.dialogue_id}_report.json").exists()
+    assert (tmp_path / f"dialogue_{sample.dialogue_id}_report.md").exists()

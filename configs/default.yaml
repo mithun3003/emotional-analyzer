@@ -12,6 +12,7 @@ data:
   dev_csv: "data/raw/dev_sent_emo.csv"
   test_csv: "data/raw/test_sent_emo.csv"
   archive_zip: "archive.zip"
+  raw_tar: "MELD.Raw.tar.gz"
   max_text_len: 50
   sample_rate: 16000
 
@@ -25,10 +26,12 @@ model:
     - "sadness"
     - "surprise"
   num_classes: 7
+  modalities: "T+A" # Text + Audio (video skipped per user config)
+  use_video: false
   d_model: 128
   n_heads: 4
   text_dim: 768
-  audio_dim: 128
+  audio_dim: 168 # 40 MFCC mean + 40 MFCC std + 88 eGeMAPS
   video_dim: 128
   dropout: 0.2
   use_te_attention: true

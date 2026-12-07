@@ -28,7 +28,7 @@ from src.utils import get_device, get_logger, load_config, set_seed
 logger = get_logger("evaluate")
 
 
-def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, Any]:
+def run_full_evaluation(config_path: str = "configs/default.yaml", limit: int | None = None) -> Dict[str, Any]:
     config = load_config(config_path)
     device = get_device(config["train"].get("device", "auto"))
 
@@ -62,7 +62,7 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
     model.load_state_dict(ckpt["model_state"])
 
     # Load test dataset
-    data_splits = extract_and_cache_features(config_path=config_path)
+    data_splits = extract_and_cache_features(config_path=config_path, limit=limit)
     test_ds = MELDDialogueDataset(
         data_splits["test"],
         past_window=ckpt.get("past_window", 4),
@@ -86,27 +86,28 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
     cm = confusion_matrix(targets, preds, labels=list(range(len(emotions))))
     cm_norm = cm.astype(float) / np.maximum(cm.sum(axis=1, keepdims=True), 1.0)
 
-    # Plot Confusion Matrix (Raw counts)
-    plt.figure(figsize=(9, 7))
-    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", xticklabels=emotions, yticklabels=emotions)
-    plt.title("MELD Test Set Confusion Matrix (Raw Counts)", fontsize=13, fontweight="bold")
-    plt.xlabel("Predicted Emotion", fontsize=11)
-    plt.ylabel("True Emotion", fontsize=11)
-    plt.tight_layout()
-    cm_path = figures_dir / "confusion_matrix.png"
-    plt.savefig(cm_path, dpi=300)
-    plt.close()
+    if limit is None:
+        # Plot Confusion Matrix (Raw counts)
+        plt.figure(figsize=(9, 7))
+        sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", xticklabels=emotions, yticklabels=emotions)
+        plt.title("MELD Test Set Confusion Matrix (Raw Counts)", fontsize=13, fontweight="bold")
+        plt.xlabel("Predicted Emotion", fontsize=11)
+        plt.ylabel("True Emotion", fontsize=11)
+        plt.tight_layout()
+        cm_path = figures_dir / "confusion_matrix.png"
+        plt.savefig(cm_path, dpi=300)
+        plt.close()
 
-    # Plot Row-Normalized Confusion Matrix
-    plt.figure(figsize=(9, 7))
-    sns.heatmap(cm_norm, annot=True, fmt=".2f", cmap="Blues", xticklabels=emotions, yticklabels=emotions)
-    plt.title("MELD Test Set Confusion Matrix (Row-Normalized)", fontsize=13, fontweight="bold")
-    plt.xlabel("Predicted Emotion", fontsize=11)
-    plt.ylabel("True Emotion", fontsize=11)
-    plt.tight_layout()
-    cm_norm_path = figures_dir / "confusion_matrix_normalized.png"
-    plt.savefig(cm_norm_path, dpi=300)
-    plt.close()
+        # Plot Row-Normalized Confusion Matrix
+        plt.figure(figsize=(9, 7))
+        sns.heatmap(cm_norm, annot=True, fmt=".2f", cmap="Blues", xticklabels=emotions, yticklabels=emotions)
+        plt.title("MELD Test Set Confusion Matrix (Row-Normalized)", fontsize=13, fontweight="bold")
+        plt.xlabel("Predicted Emotion", fontsize=11)
+        plt.ylabel("True Emotion", fontsize=11)
+        plt.tight_layout()
+        cm_norm_path = figures_dir / "confusion_matrix_normalized.png"
+        plt.savefig(cm_norm_path, dpi=300)
+        plt.close()
 
     # Most common misclassification pairs
     misclassified_pairs = []
@@ -122,31 +123,39 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
     misclassified_pairs = sorted(misclassified_pairs, key=lambda x: x["count"], reverse=True)
 
     # Run 3-seed evaluation
-    logger.info("Running 3-seed evaluation on test set (seeds: [42, 43, 44])...")
+    seeds = config["train"].get("seeds", [42, 43, 44])
+    logger.info(f"Running 3-seed evaluation on test set (seeds: {seeds})...")
     seed_metrics: List[Dict[str, float]] = []
-    for s in config["train"].get("seeds", [42, 43, 44]):
+    for s in seeds:
         cfg_seed = dict(config)
         cfg_seed["train"] = dict(config["train"])
         cfg_seed["train"]["seed"] = s
         _, run_res, _ = train_single_run(
             config=cfg_seed,
+            config_path=config_path,
             modalities=ckpt.get("modalities", "T+A+V"),
             use_te_attention=ckpt.get("use_te_attention", True),
             use_dialogue_graph=ckpt.get("use_dialogue_graph", True),
             past_window=ckpt.get("past_window", 4),
             future_window=ckpt.get("future_window", 1),
             save_checkpoint_name=None,
+            epochs=2 if limit is not None else None,
+            limit=limit,
         )
         seed_metrics.append({
             "seed": s,
             "test_acc": run_res["test_acc"],
             "test_weighted_f1": run_res["test_weighted_f1"],
             "test_macro_f1": run_res["test_macro_f1"],
+            "test_precision": run_res["test_precision"],
+            "test_recall": run_res["test_recall"],
         })
 
     accs = [m["test_acc"] for m in seed_metrics]
     wf1s = [m["test_weighted_f1"] for m in seed_metrics]
     mf1s = [m["test_macro_f1"] for m in seed_metrics]
+    precs = [m["test_precision"] for m in seed_metrics]
+    recs = [m["test_recall"] for m in seed_metrics]
 
     multi_seed_summary = {
         "seeds": seed_metrics,
@@ -156,6 +165,10 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
         "std_weighted_f1": round(float(np.std(wf1s)), 4),
         "mean_macro_f1": round(float(np.mean(mf1s)), 4),
         "std_macro_f1": round(float(np.std(mf1s)), 4),
+        "mean_precision": round(float(np.mean(precs)), 4),
+        "std_precision": round(float(np.std(precs)), 4),
+        "mean_recall": round(float(np.mean(recs)), 4),
+        "std_recall": round(float(np.std(recs)), 4),
     }
 
     # Collect concrete misclassified examples for error analysis
@@ -182,11 +195,13 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
                     "text": dia.texts[idx],
                     "true_emotion": emotions[t_idx],
                     "predicted_emotion": emotions[p],
+                    "missing_audio": bool(dia.missing_audio[idx].item()),
+                    "missing_video": bool(dia.missing_video[idx].item()),
                 })
                 sample_count += 1
-                if sample_count >= 20:
+                if sample_count >= 15:
                     break
-        if sample_count >= 20:
+        if sample_count >= 15:
             break
 
     # Save test_results.json
@@ -199,26 +214,49 @@ def run_full_evaluation(config_path: str = "configs/default.yaml") -> Dict[str, 
         "multi_seed_results": multi_seed_summary,
     }
 
-    test_results_json = metrics_dir / "test_results.json"
-    with test_results_json.open("w", encoding="utf-8") as f:
-        json.dump(final_results, f, indent=2)
-    logger.info(f"Saved test results to {test_results_json}")
+    if limit is None:
+        test_results_json = metrics_dir / "test_results.json"
+        with test_results_json.open("w", encoding="utf-8") as f:
+            json.dump(final_results, f, indent=2)
+        logger.info(f"Saved test results to {test_results_json}")
 
-    # Generate error_analysis.md
-    _generate_error_analysis_doc(
-        docs_dir / "error_analysis.md",
-        multi_seed_summary=multi_seed_summary,
-        class_rep=class_rep,
-        top_misclassifications=misclassified_pairs[:10],
-        concrete_errors=concrete_errors,
-        emotions=emotions,
-    )
+        # Generate error_analysis.md
+        _generate_error_analysis_doc(
+            docs_dir / "error_analysis.md",
+            best_epoch=ckpt.get("epoch", 0),
+            test_metrics=test_metrics,
+            multi_seed_summary=multi_seed_summary,
+            class_rep=class_rep,
+            top_misclassifications=misclassified_pairs[:10],
+            concrete_errors=concrete_errors,
+            emotions=emotions,
+        )
+    else:
+        logger.info(f"Subset evaluation (--limit {limit}) completed: {test_metrics}")
 
     return final_results
 
 
+def _infer_error_reason(err: Dict[str, Any]) -> str:
+    txt = err["text"].strip()
+    words = txt.split()
+    t_l = err["true_emotion"]
+    p_l = err["predicted_emotion"]
+    if len(words) <= 3:
+        return "Very short utterance; lacks lexical context and relies on missing vocal/facial cues."
+    if t_l in ["fear", "disgust"]:
+        return "Rare minority class (<3% train support) with limited lexical training coverage."
+    if p_l == "neutral":
+        return "Neutral class dominance or subtle affective phrasing without strong sentiment keywords."
+    if t_l == "neutral":
+        return "Class-weighted loss over-sensitive to emotional words or neighboring expressive context."
+    return "Conversational sarcasm/pragmatics ambiguity in text-only test features (missing audio/video)."
+
+
 def _generate_error_analysis_doc(
     doc_path: Path,
+    best_epoch: int,
+    test_metrics: Dict[str, float],
     multi_seed_summary: Dict[str, Any],
     class_rep: Dict[str, Any],
     top_misclassifications: List[Dict[str, Any]],
@@ -228,9 +266,19 @@ def _generate_error_analysis_doc(
     lines = [
         "# MELD Model Evaluation & Error Analysis",
         "",
-        "## 1. Overall Test Set Performance (3 Seeds Mean ± Std)",
+        "## 1. Overall Test Set Performance",
         "",
+        f"### Best Checkpoint (Epoch {best_epoch}, Seed 42)",
+        f"- **Accuracy**: {test_metrics['acc']}",
+        f"- **Weighted Precision**: {test_metrics['precision']}",
+        f"- **Weighted Recall**: {test_metrics['recall']}",
+        f"- **Weighted F1**: {test_metrics['weighted_f1']}",
+        f"- **Macro F1**: {test_metrics['macro_f1']}",
+        "",
+        "### 3-Seed Mean ± Std (Seeds 42, 43, 44)",
         f"- **Accuracy**: {multi_seed_summary['mean_accuracy']} ± {multi_seed_summary['std_accuracy']}",
+        f"- **Weighted Precision**: {multi_seed_summary['mean_precision']} ± {multi_seed_summary['std_precision']}",
+        f"- **Weighted Recall**: {multi_seed_summary['mean_recall']} ± {multi_seed_summary['std_recall']}",
         f"- **Weighted F1**: {multi_seed_summary['mean_weighted_f1']} ± {multi_seed_summary['std_weighted_f1']}",
         f"- **Macro F1**: {multi_seed_summary['mean_macro_f1']} ± {multi_seed_summary['std_macro_f1']}",
         "",
@@ -245,44 +293,47 @@ def _generate_error_analysis_doc(
         p = round(m.get("precision", 0.0), 4)
         r = round(m.get("recall", 0.0), 4)
         f = round(m.get("f1-score", 0.0), 4)
-        sup = m.get("support", 0)
+        sup = int(m.get("support", 0))
         lines.append(f"| **{emo}** | {p} | {r} | {f} | {sup} |")
 
     lines.extend([
         "",
         "## 3. Most Common Misclassification Patterns",
         "",
-        "| True Emotion | Predicted As | Misclassified Count | Rate Within True Class | Likely Linguistic / Acoustic Cause |",
+        "| True Emotion | Predicted As | Misclassified Count | Rate Within True Class | Likely Cause |",
         "|---|---|---|---|---|",
     ])
 
-    for pair in top_misclassifications[:6]:
+    for pair in top_misclassifications[:8]:
         true_e = pair["true_emotion"]
         pred_e = pair["predicted_emotion"]
         cnt = pair["count"]
         rate = pair["rate_within_true_class"]
-        cause = "Dominant neutral class prior; subtle emotional phrasing lacks overt sentiment keywords."
         if true_e in ["fear", "disgust"]:
             cause = "Extreme minority class representation (<3% support in training split)."
         elif true_e == "surprise" and pred_e == "neutral":
             cause = "Short colloquial interjections ('Oh', 'Really?') ambiguous without vocal pitch shift."
+        elif true_e == "neutral":
+            cause = "Class-weighted CE loss penalizes neutral under-prediction; neighboring emotional turns bleed via graph."
+        else:
+            cause = "Dominant neutral class prior and missing audio/video prosody in test split."
         lines.append(f"| {true_e} | {pred_e} | {cnt} | {rate:.2%} | {cause} |")
 
     lines.extend([
         "",
         "## 4. Concrete Error Analysis (Sample Test Utterances)",
         "",
-        "| Dialogue | Speaker | Utterance | True Label | Predicted Label | Clinical / Contextual Rationale |",
+        "| Dialogue | Speaker | Utterance | True Label | Predicted Label | Likely Reason |",
         "|---|---|---|---|---|---|",
     ])
 
     for err in concrete_errors:
         dia_id = err["dialogue_id"]
         spk = err["speaker"]
-        txt = err["text"].replace("|", "\\|")
+        txt = err["text"].replace("|", "\\|").replace("\n", " ").strip()
         t_l = err["true_emotion"]
         p_l = err["predicted_emotion"]
-        rationale = "Contextual conversational ambiguity; client statement requires vocal prosody."
+        rationale = _infer_error_reason(err)
         lines.append(f"| #{dia_id} | {spk} | \"{txt}\" | **{t_l}** | **{p_l}** | {rationale} |")
 
     lines.extend([
@@ -292,6 +343,9 @@ def _generate_error_analysis_doc(
         "![Confusion Matrix](../outputs/figures/confusion_matrix.png)",
         "",
         "![Normalized Confusion Matrix](../outputs/figures/confusion_matrix_normalized.png)",
+        "",
+        "---",
+        "> **Disclaimer**: Decision-support information only. Not a diagnosis or a replacement for a qualified mental-health professional.",
     ])
 
     with doc_path.open("w", encoding="utf-8") as f:
@@ -301,5 +355,6 @@ def _generate_error_analysis_doc(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/default.yaml")
+    parser.add_argument("--limit", type=int, default=None, help="Limit utterances per split for fast smoke test")
     args = parser.parse_args()
-    run_full_evaluation(config_path=args.config)
+    run_full_evaluation(config_path=args.config, limit=args.limit)

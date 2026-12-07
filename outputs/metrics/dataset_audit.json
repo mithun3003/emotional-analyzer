@@ -77,46 +77,34 @@
   "total_dialogues": 1432,
   "class_imbalance": {},
   "modalities": {
+    "active_modalities": "T+A",
     "text": {
-      "status": "Available",
-      "coverage": "100% across train, dev, and test splits",
+      "status": "Available (100% across train, dev, test) \u2014 BERT [CLS] 768-d",
       "source": "Official MELD train/dev/test CSV transcripts"
     },
     "audio": {
-      "status": "Pre-extracted embeddings available for train (1611-d in archive.zip); synthetic/masking for missing raw wavs",
-      "archive_embedding_dim": 1611,
-      "raw_video_available": false
+      "status": "Available from MELD.Raw.tar.gz (.mp4 -> 16kHz .wav -> 80-d MFCC + 88-d eGeMAPS = 168-d)",
+      "audio_dim": 168,
+      "raw_media_available": true
     },
     "video": {
-      "status": "Raw video clips not provided in archive.zip; using modality masking (missing_video=True) with fallback frame embeddings",
-      "raw_video_available": false
+      "status": "Skipped per configuration (use_video=false; using missing_video=True mask)",
+      "raw_media_available": true,
+      "used_in_training": false
     },
-    "video_audit": {
-      "raw_tar_present": false,
-      "video_folders_present": {
-        "train": false,
-        "dev": false,
-        "test": false
+    "media_audit": {
+      "raw_tar_present": true,
+      "mp4_counts": {
+        "train": 9989,
+        "dev": 1112,
+        "test": 2747
+      },
+      "zero_byte_mp4s": {
+        "train": 0,
+        "dev": 0,
+        "test": 0
       },
       "archive_zip_present": true
-    },
-    "archive_contents": [
-      {
-        "file": "audi_embeddings.pkl",
-        "size_mb": 123.11
-      },
-      {
-        "file": "text_embeddings.pkl",
-        "size_mb": 3746.3
-      },
-      {
-        "file": "text_encodings_reduced.pkl",
-        "size_mb": 61.72
-      },
-      {
-        "file": "train_sent_emo.csv",
-        "size_mb": 1.05
-      }
-    ]
+    }
   }
 }

@@ -11,29 +11,38 @@ build/
 venv/
 env/
 
-# Test and tool caches
+# Test, lint, and cache directories
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.cache/
 .coverage
 htmlcov/
 
-# Jupyter
+# Jupyter & IDEs
 .ipynb_checkpoints/
+.vscode/
+.idea/
 
-# Local environment variables & OS files
+# Local environment variables, logs & OS files
 .env
 .env.*
 !.env.example
+*.log
+logs/
 .DS_Store
 Thumbs.db
 
-# Datasets, intermediate media, cached features, and checkpoints
+# Datasets, raw media, intermediate media, cached features, and checkpoints
+data/
 data/raw/
 data/interim/
 data/features/
 outputs/checkpoints/
 outputs/reports/
+outputs/figures/temp_timeline_*.png
+
+# Large binaries, archives, and media files
 *.pt
 *.pth
 *.ckpt
@@ -43,4 +52,8 @@ outputs/reports/
 *.tar
 *.tar.gz
 *.zip
+*.mp4
+*.wav
+*.avi
 archive.zip
+MELD.Raw.tar.gz

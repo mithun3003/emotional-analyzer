@@ -290,13 +290,20 @@ python -m src.train
 python -m src.evaluate
 ```
 
-### Step 10: Run Unit Tests
+### Step 10: Generate Interpretability Figures & Therapy-Support Reports
+
+```bash
+python -m src.explain.explain --num-examples 3
+python -m src.summary.report_generator --num-dialogues 2
+```
+
+### Step 11: Run Unit Tests
 
 ```bash
 python -m pytest tests/test_pipeline.py -v
 ```
 
-### Step 11: Launch the Streamlit Dashboard
+### Step 12: Launch the Streamlit Dashboard
 
 ```bash
 streamlit run src/app/streamlit_app.py
@@ -306,37 +313,54 @@ streamlit run src/app/streamlit_app.py
 
 ## 📊 7. Experimental Results
 
-### 7.1 Baseline Model Performance
+All results below are measured on the **official MELD test set** (280 dialogues, 2,610 utterances) using **Text (`bert-base-uncased` [CLS] 768-d) + Audio (80-d MFCC + 88-d eGeMAPS = 168-d)** extracted from `MELD.Raw.tar.gz` (`use_video: false`; video masked as `missing_video=True` per configuration).
 
-The following results represent the reported baseline performance on the official MELD test set.
+### 7.1 Baseline & Proposed Model Comparison
 
 | Model | Modalities | Context | Accuracy | Weighted F1 | Macro F1 |
 |---|---|---|---:|---:|---:|
 | Majority Class | - | No | 0.4812 | 0.3127 | 0.0928 |
-| BERT (Text-only) | Text | No | 0.3927 | 0.4033 | 0.2563 |
-| Audio-only | Audio | No | 0.1540 | 0.0411 | 0.0381 |
-| Video-only | Video | No | 0.4812 | 0.3127 | 0.0928 |
-| Concat (T+A) | Text + Audio | No | 0.3897 | 0.3979 | 0.2620 |
-| Concat (T+A+V) | Text + Audio + Video | No | 0.3356 | 0.3574 | 0.2481 |
+| BERT (Text-only MLP) | Text | No | 0.5755 | 0.5916 | 0.4258 |
+| Audio-only MLP | Audio | No | 0.2835 | 0.3106 | 0.2115 |
+| Concat (T+A MLP) | Text + Audio | No | 0.5621 | 0.5693 | 0.3842 |
+| Proposed (no graph, 6 ep) | Text + Audio | No | 0.5663 | 0.5695 | 0.3848 |
+| **Proposed (Full: T+A + TE + GED, epoch 24)** | **Text + Audio** | **Yes** | **0.6050** | **0.6047** | **0.4258** |
 
-### 7.2 Evaluation Metrics
+### 7.2 3-Seed Test Evaluation (Seeds 42, 43, 44)
 
-The proposed system is evaluated using:
+| Metric | Mean ± Std |
+|---|---:|
+| Accuracy | 0.6061 ± 0.0013 |
+| Weighted Precision | 0.6136 ± 0.0060 |
+| Weighted Recall | 0.6061 ± 0.0013 |
+| Weighted F1 | 0.6082 ± 0.0030 |
+| Macro F1 | 0.4315 ± 0.0053 |
 
-- **Accuracy:** Measures the overall percentage of correctly classified utterances.
-- **Precision:** Measures the correctness of positive emotion predictions.
-- **Recall:** Measures the ability to identify actual emotion categories.
-- **Weighted F1-score:** Calculates F1-score considering class support.
-- **Macro F1-score:** Measures average F1-score across all emotion classes equally.
+### 7.3 Per-Class Test Breakdown (Best Checkpoint, Epoch 24)
 
-Additional evaluation includes:
-- Confusion matrix.
-- Class-wise precision and recall.
-- Three-seed performance analysis.
-- Ablation studies.
-- Qualitative error analysis.
+| Emotion | Precision | Recall | F1-Score | Support |
+|---|---:|---:|---:|---:|
+| **anger** | 0.5147 | 0.4580 | 0.4847 | 345 |
+| **disgust** | 0.2295 | 0.2059 | 0.2171 | 68 |
+| **fear** | 0.1071 | 0.1200 | 0.1132 | 50 |
+| **joy** | 0.5375 | 0.6244 | 0.5777 | 402 |
+| **neutral** | 0.7542 | 0.7548 | 0.7545 | 1256 |
+| **sadness** | 0.3084 | 0.3365 | 0.3218 | 208 |
+| **surprise** | 0.5617 | 0.4698 | 0.5116 | 281 |
 
-> **Note:** The baseline values above are reported results. Proposed-model results should be added only after completing the actual training and test evaluation. Do not treat baseline results as proposed-model performance.
+### 7.4 Ablation Studies (`outputs/metrics/ablation.csv`)
+
+| Variant | Modalities | Dev W-F1 | Test Acc | Test W-F1 | Test Macro F1 |
+|---|---|---:|---:|---:|---:|
+| Proposed (Full: T+A + TE + GED) | T+A | 0.5867 | 0.6050 | 0.6047 | 0.4258 |
+| Modality: T only (6 ep) | T | 0.5258 | 0.6057 | 0.5818 | 0.3747 |
+| Without Graph (no GED, 6 ep) | T+A | 0.5267 | 0.5663 | 0.5695 | 0.3848 |
+| Without TE Attention (no TE, 6 ep) | T+A | 0.5208 | 0.6157 | 0.5853 | 0.3520 |
+| Context Window: w=0 (6 ep) | T+A | 0.5429 | 0.5824 | 0.5802 | 0.3878 |
+| Context Window: w=2 (6 ep) | T+A | 0.5440 | 0.6034 | 0.5909 | 0.3803 |
+| Context Window: w=6 (6 ep) | T+A | 0.5406 | 0.6054 | 0.5947 | 0.3946 |
+
+See [`docs/error_analysis.md`](docs/error_analysis.md), [`outputs/figures/confusion_matrix.png`](outputs/figures/confusion_matrix.png), and [`outputs/figures/training_curves.png`](outputs/figures/training_curves.png) for detailed diagnostics.
 
 ---
 

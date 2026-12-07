@@ -1,9 +1,8 @@
-ablation_name,modalities,use_te_attention,use_dialogue_graph,past_window,dev_acc,dev_weighted_f1,dev_macro_f1,test_acc,test_weighted_f1,test_macro_f1,test_precision,test_recall
-Proposed (Full: T+A+V + TE + GED),T+A+V,True,True,4,0.3553,0.3618,0.2648,0.3728,0.3869,0.2615,0.4237,0.3728
-Modality: T only,T,True,True,4,0.4256,0.3536,0.2101,0.4716,0.3992,0.2164,0.4297,0.4716
-Modality: T+A,T+A,True,True,4,0.3895,0.3454,0.23,0.4161,0.3774,0.2096,0.4227,0.4161
-Architecture: Without Graph (no GED),T+A+V,True,False,4,0.4166,0.3524,0.2142,0.4487,0.3964,0.2168,0.4181,0.4487
-Architecture: Without TE Attention (no TE),T+A+V,False,True,4,0.4283,0.3386,0.1712,0.4617,0.3836,0.1801,0.3363,0.4617
-Context Window: w=0,T+A+V,True,True,0,0.3886,0.3455,0.2261,0.431,0.3906,0.2242,0.42,0.431
-Context Window: w=2,T+A+V,True,True,2,0.3968,0.3397,0.2142,0.4406,0.3882,0.214,0.4211,0.4406
-Context Window: w=6,T+A+V,True,True,6,0.4328,0.3413,0.1907,0.4755,0.3841,0.1905,0.3786,0.4755
+modalities,use_te_attention,use_dialogue_graph,past_window,dev_acc,dev_weighted_f1,dev_macro_f1,test_acc,test_weighted_f1,test_macro_f1,test_precision,test_recall,ablation_name
+T+A,True,True,4,0.5924,0.5867,0.4457,0.605,0.6047,0.4258,0.6068,0.605,Proposed (Full: T+A + TE + GED)
+T,True,True,4,0.5546,0.5258,0.3529,0.6057,0.5818,0.3747,0.5859,0.6057,Modality: T only
+T+A,True,False,4,0.5338,0.5267,0.3585,0.5663,0.5695,0.3848,0.5939,0.5663,Architecture: Without Graph (no GED)
+T+A,False,True,4,0.5564,0.5208,0.3286,0.6157,0.5853,0.352,0.5715,0.6157,Architecture: Without TE Attention (no TE)
+T+A,True,True,0,0.5546,0.5429,0.3741,0.5824,0.5802,0.3878,0.5943,0.5824,Context Window: w=0
+T+A,True,True,2,0.5618,0.544,0.3713,0.6034,0.5909,0.3803,0.5891,0.6034,Context Window: w=2
+T+A,True,True,6,0.56,0.5406,0.3606,0.6054,0.5947,0.3946,0.5883,0.6054,Context Window: w=6

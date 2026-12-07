@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from src.data.dataset import DialogueSample
+from src.data.dataset import DialogueSample, MELDDialogueDataset, extract_and_cache_features
 from src.explain.explain import EmotionExplainer
 from src.summary.timeline import analyze_dialogue_timeline, plot_emotion_timeline
+from src.utils import get_logger, load_config
+
+logger = get_logger("report_generator")
 
 MANDATORY_DISCLAIMER = (
     "Decision-support information only. Not a diagnosis or a replacement for a qualified mental-health professional."
@@ -79,10 +83,10 @@ def generate_therapy_summary_report(
 
 def _write_markdown_report(report: Dict[str, Any], output_path: Path) -> None:
     lines = [
-        f"# Conversational Emotion Timeline & Clinical Review Report (Dialogue #{report['dialogue_id']})",
+        f"# Conversational Emotion Timeline & Therapy-Support Review Report (Dialogue #{report['dialogue_id']})",
         "",
         "> [!IMPORTANT]",
-        f"> **CLINICAL DISCLAIMER**: {report['disclaimer']}",
+        f"> **THERAPY-SUPPORT DISCLAIMER**: {report['disclaimer']}",
         "",
         "## 1. Conversational Dynamics & Dominant Affect",
         "",
@@ -116,22 +120,22 @@ def _write_markdown_report(report: Dict[str, Any], output_path: Path) -> None:
 
     lines.extend([
         "",
-        "## 3. Low-Confidence Predictions Requiring Clinical Attention",
+        "## 3. Low-Confidence Predictions Requiring Human Review",
         "",
     ])
 
     if report["low_confidence_segments"]:
         lines.extend([
-            "| Utterance | Speaker | Text | Predicted Emotion | Confidence | Clinician Note |",
+            "| Utterance | Speaker | Text | Predicted Emotion | Confidence | Review Note |",
             "|---|---|---|---|---|---|",
         ])
         for seg in report["low_confidence_segments"]:
-            txt = seg["text"].replace("|", "\\|")
+            txt = seg["text"].replace("|", "\\|").replace("\n", " ")
             lines.append(
-                f"| #{seg['utterance_idx']} | {seg['speaker']} | \"{txt}\" | {seg['predicted_emotion']} | {seg['confidence']:.2%} | Review tone & non-verbal cues |"
+                f"| #{seg['utterance_idx']} | {seg['speaker']} | \"{txt}\" | {seg['predicted_emotion']} | {seg['confidence']:.2%} | Review vocal tone and conversational context |"
             )
     else:
-        lines.append("*All predicted utterances exceeded the clinical confidence threshold.*")
+        lines.append("*All predicted utterances exceeded the confidence threshold.*")
 
     lines.extend([
         "",
@@ -156,3 +160,39 @@ def _write_markdown_report(report: Dict[str, Any], output_path: Path) -> None:
 
     with output_path.open("w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+
+
+def generate_sample_reports(
+    config_path: str = "configs/default.yaml",
+    limit: int | None = None,
+    num_dialogues: int = 2,
+) -> List[Dict[str, Any]]:
+    config = load_config(config_path)
+    ckpt_path = Path(config["outputs"]["checkpoints_dir"]) / "best_model.pt"
+    explainer = EmotionExplainer.from_checkpoint(str(ckpt_path), config_path=config_path)
+    data_splits = extract_and_cache_features(config_path=config_path, limit=limit)
+    test_ds = MELDDialogueDataset(
+        data_splits["test"],
+        past_window=config["model"]["past_window"],
+        future_window=config["model"]["future_window"],
+    )
+
+    reports = []
+    for idx in range(min(num_dialogues, len(test_ds))):
+        dia = test_ds[idx]
+        rep = generate_therapy_summary_report(dia, explainer, output_dir="outputs/reports")
+        logger.info(
+            f"Generated timeline & summary report for test dialogue #{dia.dialogue_id} "
+            f"({rep['total_utterances']} utterances, {len(rep['emotion_transitions'])} shifts)."
+        )
+        reports.append(rep)
+    return reports
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate therapy-support timeline & summary reports")
+    parser.add_argument("--config", type=str, default="configs/default.yaml")
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--num-dialogues", type=int, default=2)
+    args = parser.parse_args()
+    generate_sample_reports(config_path=args.config, limit=args.limit, num_dialogues=args.num_dialogues)
